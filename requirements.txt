@@ -1,0 +1,6 @@
+requests>=2.31
+# PySpark 4.x aún no soporta del todo pandas 3
+pandas>=2.0,<3.0
+PyYAML>=6.0
+pyarrow>=14.0
+pyspark>=4.0

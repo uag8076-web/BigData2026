@@ -1,0 +1,153 @@
+# Práctica 2 — universo completo + serie histórica.
+#
+# url fija                → data/raw/{id}.{format}
+# paginate: worldbank     → data/raw/{id}/page_0001.json, page_0002.json, ...
+#                           (se recorren todas las páginas y se cuadra con `total`)
+# url_template (P1)       → data/raw/{id}_{iso2}.{format}  (ya no se usa)
+
+# Países que se citan en el informe de la P1. Ya NO filtran el universo:
+# las fichas se generan para todos los países aceptados por el criterio.
+focus_countries:
+  - { iso2: ES, iso3: ESP }
+  - { iso2: FR, iso3: FRA }
+  - { iso2: BE, iso3: BEL }
+  - { iso2: CH, iso3: CHE }
+  - { iso2: MA, iso3: MAR }
+
+# Criterio de país (aplicado en src/transform.py; justificado en ENTREGA_02.md)
+#   aceptado = entrada del perfil mledoze con independent == true
+#              + los iso3 de include_iso3
+#   todo lo demás → data/clean/excluded_entities.csv con motivo
+country_criteria:
+  require_independent: true
+  # Kosovo: independent = null en mledoze, pero el World Bank lo trata como país
+  include_iso3: [XKX]
+
+# Equivalencias de códigos: código en la fuente → iso3 canónico.
+# Si un código no aparece aquí, se resuelve por ISO3 (cca3) o ISO2 (cca2) del perfil.
+code_equivalences:
+  countries_profile:
+    UNK: XKX     # mledoze usa "UNK" para Kosovo
+  eurostat_pop:
+    EL: GRC      # Eurostat usa EL para Grecia (ISO2 = GR)
+    UK: GBR      # Eurostat usa UK para Reino Unido (ISO2 = GB)
+    XK: XKX      # Kosovo
+
+# Extracción cortés
+http:
+  user_agent: "UCJC-DSBD-observatorio/2.0 (Practica 2; equipo: CAMBIAD_ESTO)"
+  max_requests_per_second: 5
+  max_retries: 5          # esperas 1s, 2s, 4s, 8s, 16s
+  timeout_seconds: 60
+
+sources:
+  - id: countries_profile
+    name: mledoze/countries (perfil e idiomas)
+    url: https://raw.githubusercontent.com/mledoze/countries/master/countries.json
+    format: json
+    role: profile
+    transformer: countries_profile
+
+  # Catálogo de países del Banco Mundial: marca los agregados (region = Aggregates)
+  - id: worldbank_countries
+    name: World Bank — catálogo de países y agregados
+    url: https://api.worldbank.org/v2/country?format=json
+    paginate: worldbank
+    per_page: 1000
+    format: json
+    role: catalog
+    transformer: worldbank_catalog
+
+  # --- Seis indicadores del Banco Mundial (universo + serie completa) ---
+  - id: worldbank_gdp
+    name: World Bank — PIB per cápita (NY.GDP.PCAP.CD)
+    url: https://api.worldbank.org/v2/country/all/indicator/NY.GDP.PCAP.CD?format=json
+    paginate: worldbank
+    per_page: 1000
+    format: json
+    role: indicator
+    transformer: worldbank_indicator
+    meta:
+      indicator_id: NY.GDP.PCAP.CD
+      indicator_label: GDP per capita (current US$)
+      unit: USD
+
+  - id: worldbank_pop
+    name: World Bank — población total (SP.POP.TOTL)
+    url: https://api.worldbank.org/v2/country/all/indicator/SP.POP.TOTL?format=json
+    paginate: worldbank
+    per_page: 1000
+    format: json
+    role: indicator
+    transformer: worldbank_indicator
+    meta:
+      indicator_id: SP.POP.TOTL
+      indicator_label: Population, total
+      unit: persons
+
+  - id: worldbank_life
+    name: World Bank — esperanza de vida (SP.DYN.LE00.IN)
+    url: https://api.worldbank.org/v2/country/all/indicator/SP.DYN.LE00.IN?format=json
+    paginate: worldbank
+    per_page: 1000
+    format: json
+    role: indicator
+    transformer: worldbank_indicator
+    meta:
+      indicator_id: SP.DYN.LE00.IN
+      indicator_label: Life expectancy at birth, total (years)
+      unit: years
+
+  # EN.ATM.CO2E.PC (el del enunciado) está archivado en la API (oct. 2026):
+  # se usa su sucesor, CO2 per cápita sin LULUCF.
+  - id: worldbank_co2
+    name: World Bank — CO2 per cápita (EN.GHG.CO2.PC.CE.AR5)
+    url: https://api.worldbank.org/v2/country/all/indicator/EN.GHG.CO2.PC.CE.AR5?format=json
+    paginate: worldbank
+    per_page: 1000
+    format: json
+    role: indicator
+    transformer: worldbank_indicator
+    meta:
+      indicator_id: EN.GHG.CO2.PC.CE.AR5
+      indicator_label: CO2 emissions excluding LULUCF per capita (t CO2e/capita)
+      unit: t CO2e per capita
+
+  - id: worldbank_internet
+    name: World Bank — uso de Internet (IT.NET.USER.ZS)
+    url: https://api.worldbank.org/v2/country/all/indicator/IT.NET.USER.ZS?format=json
+    paginate: worldbank
+    per_page: 1000
+    format: json
+    role: indicator
+    transformer: worldbank_indicator
+    meta:
+      indicator_id: IT.NET.USER.ZS
+      indicator_label: Individuals using the Internet (% of population)
+      unit: "% of population"
+
+  - id: worldbank_urban
+    name: World Bank — población urbana (SP.URB.TOTL.IN.ZS)
+    url: https://api.worldbank.org/v2/country/all/indicator/SP.URB.TOTL.IN.ZS?format=json
+    paginate: worldbank
+    per_page: 1000
+    format: json
+    role: indicator
+    transformer: worldbank_indicator
+    meta:
+      indicator_id: SP.URB.TOTL.IN.ZS
+      indicator_label: Urban population (% of total population)
+      unit: "% of total population"
+
+  # Eurostat: una sola petición con todos los geo y toda la serie
+  - id: eurostat_pop
+    name: Eurostat — población a 1 de enero (demo_pjan)
+    url: >-
+      https://ec.europa.eu/eurostat/api/dissemination/statistics/1.0/data/demo_pjan?format=JSON&lang=en&sex=T&age=TOTAL
+    format: json
+    role: indicator
+    transformer: eurostat_demo_pjan
+    meta:
+      indicator_id: demo_pjan
+      indicator_label: Population on 1 January
+      unit: persons

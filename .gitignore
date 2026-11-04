@@ -1,0 +1,14 @@
+.venv/
+__pycache__/
+*.pyc
+data/raw/*
+!data/raw/.gitkeep
+data/clean/*
+!data/clean/.gitkeep
+data/serving/*
+!data/serving/.gitkeep
+# Práctica 2: el event log se regenera; solo se sube el trozo citado en evidencias/
+logs/
+metastore_db/
+derby.log
+spark-warehouse/
