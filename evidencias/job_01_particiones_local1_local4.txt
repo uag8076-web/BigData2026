@@ -1,0 +1,12 @@
+[job01] Spark 4.3.0 · master=local[1]
+[job01] event log → /mnt/c/Users/uag80/practica_01_BigData_starter/logs/spark-events (app id local-1795016457293)
+[job01] particiones al leer: 1
+[job01] plan físico (versión DataFrame):
+[job01] cobertura → /mnt/c/Users/uag80/practica_01_BigData_starter/data/serving/spark/cobertura_decada (45 filas indicador × década)
+[job01] OK: RDD == DataFrame == SQL == SQLite (45 claves, 67867 filas con valor)
+[job01] Spark 4.3.0 · master=local[4]
+[job01] event log → /mnt/c/Users/uag80/practica_01_BigData_starter/logs/spark-events (app id local-1795016481100)
+[job01] particiones al leer: 4
+[job01] plan físico (versión DataFrame):
+[job01] cobertura → /mnt/c/Users/uag80/practica_01_BigData_starter/data/serving/spark/cobertura_decada (45 filas indicador × década)
+[job01] OK: RDD == DataFrame == SQL == SQLite (45 claves, 67867 filas con valor)

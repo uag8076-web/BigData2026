@@ -1,0 +1,147 @@
+Using Spark's default log4j profile: org/apache/spark/log4j2-defaults.properties
+Using Spark's default log4j profile: org/apache/spark/log4j2-defaults.properties
+To adjust logging level use sc.setLogLevel(newLevel). For SparkR, use setLogLevel(newLevel).
+[job01] Spark 4.3.0 · master=local[*]
+[job01] event log → /mnt/c/Users/uag80/practica_01_BigData_starter/logs/spark-events (app id local-1795016502380)
+[job01] particiones al leer: 7
+root
+ |-- iso3: string (nullable = true)
+ |-- indicator_label: string (nullable = true)
+ |-- year: long (nullable = true)
+ |-- value: double (nullable = true)
+ |-- unit: string (nullable = true)
+ |-- source_id: string (nullable = true)
+ |-- indicator_id: string (nullable = true)
+
+[job01] plan físico (versión DataFrame):
+== Physical Plan ==
+AdaptiveSparkPlan (12)
++- Sort (11)
+   +- Exchange (10)
+      +- HashAggregate (9)
+         +- Exchange (8)
+            +- HashAggregate (7)
+               +- HashAggregate (6)
+                  +- Exchange (5)
+                     +- HashAggregate (4)
+                        +- Project (3)
+                           +- Filter (2)
+                              +- Scan parquet  (1)
+
+
+(1) Scan parquet 
+Output [4]: [iso3#0, year#2L, value#3, indicator_id#6]
+Batched: true
+Location: InMemoryFileIndex [file:/mnt/c/Users/uag80/practica_01_BigData_starter/data/clean/indicators]
+PushedFilters: [IsNotNull(value)]
+ReadSchema: struct<iso3:string,year:bigint,value:double>
+
+(2) Filter
+Input [4]: [iso3#0, year#2L, value#3, indicator_id#6]
+Condition : isnotnull(value#3)
+
+(3) Project
+Output [4]: [iso3#0, year#2L, indicator_id#6, cast((FLOOR((cast(year#2L as double) / 10.0)) * 10) as int) AS decada#8]
+Input [4]: [iso3#0, year#2L, value#3, indicator_id#6]
+
+(4) HashAggregate
+Input [4]: [iso3#0, year#2L, indicator_id#6, decada#8]
+Keys [3]: [indicator_id#6, decada#8, iso3#0]
+Functions [3]: [partial_count(1), partial_min(year#2L), partial_max(year#2L)]
+Aggregate Attributes [3]: [count(1)#21L, min(year#2L)#23L, max(year#2L)#24L]
+Results [6]: [indicator_id#6, decada#8, iso3#0, count#35L, min#37L, max#39L]
+
+(5) Exchange
+Input [6]: [indicator_id#6, decada#8, iso3#0, count#35L, min#37L, max#39L]
+Arguments: hashpartitioning(indicator_id#6, decada#8, iso3#0, 200), ENSURE_REQUIREMENTS, [plan_id=46]
+
+(6) HashAggregate
+Input [6]: [indicator_id#6, decada#8, iso3#0, count#35L, min#37L, max#39L]
+Keys [3]: [indicator_id#6, decada#8, iso3#0]
+Functions [3]: [merge_count(1), merge_min(year#2L), merge_max(year#2L)]
+Aggregate Attributes [3]: [count(1)#21L, min(year#2L)#23L, max(year#2L)#24L]
+Results [6]: [indicator_id#6, decada#8, iso3#0, count#35L, min#37L, max#39L]
+
+(7) HashAggregate
+Input [6]: [indicator_id#6, decada#8, iso3#0, count#35L, min#37L, max#39L]
+Keys [2]: [indicator_id#6, decada#8]
+Functions [4]: [merge_count(1), merge_min(year#2L), merge_max(year#2L), partial_count(distinct iso3#0)]
+Aggregate Attributes [4]: [count(1)#21L, min(year#2L)#23L, max(year#2L)#24L, count(iso3#0)#22L]
+Results [6]: [indicator_id#6, decada#8, count#35L, min#37L, max#39L, count#42L]
+
+(8) Exchange
+Input [6]: [indicator_id#6, decada#8, count#35L, min#37L, max#39L, count#42L]
+Arguments: hashpartitioning(indicator_id#6, decada#8, 200), ENSURE_REQUIREMENTS, [plan_id=50]
+
+(9) HashAggregate
+Input [6]: [indicator_id#6, decada#8, count#35L, min#37L, max#39L, count#42L]
+Keys [2]: [indicator_id#6, decada#8]
+Functions [4]: [count(1), min(year#2L), max(year#2L), count(distinct iso3#0)]
+Aggregate Attributes [4]: [count(1)#21L, min(year#2L)#23L, max(year#2L)#24L, count(iso3#0)#22L]
+Results [6]: [indicator_id#6, decada#8, count(1)#21L AS filas#9L, count(iso3#0)#22L AS paises#10L, min(year#2L)#23L AS primer_anio#11L, max(year#2L)#24L AS ultimo_anio#12L]
+
+(10) Exchange
+Input [6]: [indicator_id#6, decada#8, filas#9L, paises#10L, primer_anio#11L, ultimo_anio#12L]
+Arguments: rangepartitioning(indicator_id#6 ASC NULLS FIRST, decada#8 ASC NULLS FIRST, 200), ENSURE_REQUIREMENTS, [plan_id=53]
+
+(11) Sort
+Input [6]: [indicator_id#6, decada#8, filas#9L, paises#10L, primer_anio#11L, ultimo_anio#12L]
+Arguments: [indicator_id#6 ASC NULLS FIRST, decada#8 ASC NULLS FIRST], true, 0
+
+(12) AdaptiveSparkPlan
+Output [6]: [indicator_id#6, decada#8, filas#9L, paises#10L, primer_anio#11L, ultimo_anio#12L]
+Arguments: isFinalPlan=false
+
+
+[job01] cobertura → /mnt/c/Users/uag80/practica_01_BigData_starter/data/serving/spark/cobertura_decada (45 filas indicador × década)
++--------------------+------+-----+------+-----------+-----------+
+|indicator_id        |decada|filas|paises|primer_anio|ultimo_anio|
++--------------------+------+-----+------+-----------+-----------+
+|EN.GHG.CO2.PC.CE.AR5|1970  |1860 |186   |1970       |1979       |
+|EN.GHG.CO2.PC.CE.AR5|1980  |1860 |186   |1980       |1989       |
+|EN.GHG.CO2.PC.CE.AR5|1990  |1860 |186   |1990       |1999       |
+|EN.GHG.CO2.PC.CE.AR5|2000  |1860 |186   |2000       |2009       |
+|EN.GHG.CO2.PC.CE.AR5|2010  |1860 |186   |2010       |2019       |
+|EN.GHG.CO2.PC.CE.AR5|2020  |930  |186   |2020       |2024       |
+|IT.NET.USER.ZS      |1990  |1240 |190   |1990       |1999       |
+|IT.NET.USER.ZS      |2000  |1859 |192   |2000       |2009       |
+|IT.NET.USER.ZS      |2010  |1863 |192   |2010       |2019       |
+|IT.NET.USER.ZS      |2020  |904  |184   |2020       |2025       |
+|NY.GDP.PCAP.CD      |1960  |1144 |120   |1960       |1969       |
+|NY.GDP.PCAP.CD      |1970  |1422 |147   |1970       |1979       |
+|NY.GDP.PCAP.CD      |1980  |1594 |166   |1980       |1989       |
+|NY.GDP.PCAP.CD      |1990  |1865 |190   |1990       |1999       |
+|NY.GDP.PCAP.CD      |2000  |1914 |193   |2000       |2009       |
+|NY.GDP.PCAP.CD      |2010  |1917 |193   |2010       |2019       |
+|NY.GDP.PCAP.CD      |2020  |1124 |190   |2020       |2025       |
+|SP.DYN.LE00.IN      |1960  |1936 |194   |1960       |1969       |
+|SP.DYN.LE00.IN      |1970  |1940 |194   |1970       |1979       |
+|SP.DYN.LE00.IN      |1980  |1940 |194   |1980       |1989       |
+|SP.DYN.LE00.IN      |1990  |1940 |194   |1990       |1999       |
+|SP.DYN.LE00.IN      |2000  |1940 |194   |2000       |2009       |
+|SP.DYN.LE00.IN      |2010  |1940 |194   |2010       |2019       |
+|SP.DYN.LE00.IN      |2020  |970  |194   |2020       |2024       |
+|SP.POP.TOTL         |1960  |1940 |194   |1960       |1969       |
+|SP.POP.TOTL         |1970  |1940 |194   |1970       |1979       |
+|SP.POP.TOTL         |1980  |1940 |194   |1980       |1989       |
+|SP.POP.TOTL         |1990  |1940 |194   |1990       |1999       |
+|SP.POP.TOTL         |2000  |1940 |194   |2000       |2009       |
+|SP.POP.TOTL         |2010  |1940 |194   |2010       |2019       |
+|SP.POP.TOTL         |2020  |1164 |194   |2020       |2025       |
+|SP.URB.TOTL.IN.ZS   |1960  |1940 |194   |1960       |1969       |
+|SP.URB.TOTL.IN.ZS   |1970  |1940 |194   |1970       |1979       |
+|SP.URB.TOTL.IN.ZS   |1980  |1940 |194   |1980       |1989       |
+|SP.URB.TOTL.IN.ZS   |1990  |1940 |194   |1990       |1999       |
+|SP.URB.TOTL.IN.ZS   |2000  |1940 |194   |2000       |2009       |
+|SP.URB.TOTL.IN.ZS   |2010  |1940 |194   |2010       |2019       |
+|SP.URB.TOTL.IN.ZS   |2020  |1164 |194   |2020       |2025       |
+|demo_pjan           |1960  |342  |35    |1960       |1969       |
+|demo_pjan           |1970  |347  |35    |1970       |1979       |
+|demo_pjan           |1980  |354  |36    |1980       |1989       |
+|demo_pjan           |1990  |364  |38    |1990       |1999       |
+|demo_pjan           |2000  |475  |49    |2000       |2009       |
+|demo_pjan           |2010  |449  |48    |2010       |2019       |
+|demo_pjan           |2020  |246  |44    |2020       |2025       |
++--------------------+------+-----+------+-----------+-----------+
+
+[job01] OK: RDD == DataFrame == SQL == SQLite (45 claves, 67867 filas con valor)
