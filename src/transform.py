@@ -1,23 +1,4 @@
 """Transform: data/raw/ → data/clean/ (Parquet tipado).
-
-No descarga nada y no escribe el SQLite: solo convierte bruto en limpio.
-Flujo (figura 2 del enunciado de la Práctica 2):
-
-  1. Leer cada fuente desde raw/ (sin volver a la red)
-  2. Criterio de país: aceptar / descartar entidades; equivalencias de códigos
-     (en sources.yaml: country_criteria y code_equivalences)
-  3. Dar forma: aplanar perfil · explotar idiomas · normalizar indicadores
-  4. Tipar y validar: year entero, value real o nulo, clave única
-  5. Huérfanos en join_orphans.csv por (iso3, source_id, indicator_id):
-     país aceptado sin ningún dato en esa fuente e indicador
-
-Sale (data/clean/):
-  countries.parquet · languages.parquet · indicators/indicator_id=<id>/*.parquet
-  excluded_entities.csv (source_id, source_code, name, reason) · join_orphans.csv
-  (+ los CSV de la Práctica 1, para inspección rápida y compatibilidad)
-
-Para una fuente nueva: implementad una función y registradla en TRANSFORMERS
-con el mismo nombre que `transformer:` en sources.yaml.
 """
 
 from __future__ import annotations
@@ -44,11 +25,11 @@ INDICATOR_COLUMNS = [
 ]
 INDICATOR_KEY = ["iso3", "indicator_id", "year", "source_id"]
 EXCLUDED_COLUMNS = ["source_id", "source_code", "name", "reason"]
-ORPHAN_COLUMNS = ["iso3", "source_id", "indicator_id", "reason"]
+JOIN_ORPHANS_COLUMNS = ["iso3", "source_id", "indicator_id", "reason"]
 
 
 class TransformError(RuntimeError):
-    """El limpio no cumple el contrato: se para, no se escribe a medias."""
+    pass
 
 
 def _read_json(path: Path) -> Any:
@@ -59,7 +40,6 @@ def _read_json(path: Path) -> Any:
 
 
 def _read_worldbank_pages(source: Source) -> list[dict]:
-    """Une los registros de todas las páginas guardadas en raw/<id>/."""
     pages = sorted((RAW / source.id).glob("page_*.json"))
     if not pages:
         raise TransformError(f"Falta raw/{source.id}/page_*.json: ejecutad antes el extract")
@@ -69,14 +49,11 @@ def _read_worldbank_pages(source: Source) -> list[dict]:
     return records
 
 
-# --- 2 · Criterio de país -----------------------------------------------------
-
 @dataclass
 class Universe:
-    """Qué códigos de cada fuente son un país aceptado, y por qué se descarta el resto."""
 
     equivalences: dict[str, dict[str, str]] = field(default_factory=dict)
-    profile_iso3: set[str] = field(default_factory=set)  # canónicos del perfil
+    profile_iso3: set[str] = field(default_factory=set)
     iso2_to_iso3: dict[str, str] = field(default_factory=dict)
     accepted: set[str] = field(default_factory=set)
     wb_aggregates: set[str] = field(default_factory=set)
@@ -87,7 +64,6 @@ class Universe:
         return cls(equivalences=cfg.code_equivalences or {})
 
     def resolve(self, source_id: str, code: str | None) -> str | None:
-        """Código de una fuente → iso3 canónico (o None si no es del perfil)."""
         if not code:
             return None
         equiv = self.equivalences.get(source_id, {})
@@ -98,7 +74,6 @@ class Universe:
         return self.iso2_to_iso3.get(code)
 
     def wb_reason(self, code: str, iso3: str | None) -> str:
-        """Motivo de exclusión de un código del World Bank."""
         if code in self.wb_aggregates:
             return "World Bank: agregado (region = Aggregates)"
         if iso3 is None:
@@ -111,7 +86,6 @@ class Universe:
         )
 
     def excluded_frame(self) -> pd.DataFrame:
-        """Una fila por (fuente, código): nada se descarta en silencio."""
         df = pd.DataFrame(self.excluded, columns=EXCLUDED_COLUMNS)
         return (
             df.drop_duplicates(["source_id", "source_code"])
@@ -126,8 +100,6 @@ def _focus_iso3(cfg: Config) -> set[str]:
     return {iso3 for _iso2, iso3 in cfg.template_countries()}
 
 
-# --- 2 + 3 · Perfil: criterio de país, aplanado e idiomas ---------------------
-
 def transform_countries_profile(
     source: Source, cfg: Config, uni: Universe | None = None
 ) -> dict[str, pd.DataFrame]:
@@ -137,8 +109,6 @@ def transform_countries_profile(
     equiv = uni.equivalences.get(source.id, {})
     focus = _focus_iso3(cfg)
 
-    # Mapa de códigos de TODO el perfil (también territorios), para poder decir
-    # luego por qué se descarta cada entidad de las otras fuentes.
     for item in payload:
         iso3 = equiv.get(item["cca3"], item["cca3"])
         uni.profile_iso3.add(iso3)
@@ -155,7 +125,7 @@ def transform_countries_profile(
                 independent is True or not crit.require_independent
             )
             reason = f"perfil: independent={independent} (territorio o dependencia)"
-        else:  # modo Práctica 1: solo los países del foco
+        else:
             accepted = iso3 in focus
             reason = "perfil: fuera de focus_countries (modo Práctica 1)"
         if not accepted:
@@ -192,7 +162,6 @@ def transform_countries_profile(
 def transform_worldbank_catalog(
     source: Source, cfg: Config, uni: Universe | None = None
 ) -> dict[str, pd.DataFrame]:
-    """Catálogo WB: marca agregados y añade región WB y nivel de renta."""
     uni = uni or Universe.for_config(cfg)
     rows = []
     for rec in _read_worldbank_pages(source):
@@ -214,16 +183,14 @@ def transform_worldbank_catalog(
     return {"_wb_catalog": pd.DataFrame(rows, columns=["iso3", "wb_region", "income_level"])}
 
 
-# --- 3 · Indicadores al esquema común ---------------------------------------
-
 def _wb_row(source: Source, iso3: str, rec: dict) -> dict:
     meta = source.meta or {}
     return {
         "iso3": iso3,
         "indicator_id": meta.get("indicator_id", source.id),
         "indicator_label": meta.get("indicator_label", (rec.get("indicator") or {}).get("value")),
-        "year": rec.get("date"),  # llega como texto: se tipa en el paso 4
-        "value": rec.get("value"),  # None → nulo explícito, nunca 0
+        "year": rec.get("date"),
+        "value": rec.get("value"),
         "unit": meta.get("unit"),
         "source_id": source.id,
     }
@@ -234,12 +201,12 @@ def transform_worldbank_indicator(
 ) -> dict[str, pd.DataFrame]:
     rows = []
     if source.url_template:
-        # Modo Práctica 1: un fichero por país de la plantilla
         for iso2, iso3 in cfg.template_countries():
             path = RAW / f"{source.id}_{iso2}.json"
             if not path.exists():
                 continue
             payload = _read_json(path)
+            # World Bank: [meta, [records...]]
             if not isinstance(payload, list) or len(payload) < 2 or not payload[1]:
                 continue
             rows.extend(_wb_row(source, iso3, rec) for rec in payload[1] if rec is not None)
@@ -279,7 +246,6 @@ def transform_eurostat_demo_pjan(
 
     rows = []
     if source.url_template:
-        # Modo Práctica 1: un fichero por país, una sola celda (año de meta)
         for iso2, iso3 in cfg.template_countries():
             path = RAW / f"{source.id}_{iso2}.json"
             if not path.exists():
@@ -287,12 +253,13 @@ def transform_eurostat_demo_pjan(
             payload = _read_json(path)
             values = payload.get("value") or {}
             if not values:
-                continue  # país fuera de cobertura: se ve en los huérfanos
+                # País fuera de cobertura Eurostat: huérfano documentado vía ausencia
+                continue
+            # Con una sola celda filtrada, la clave suele ser "0"
             rows.append(row(iso3, meta.get("time"), next(iter(values.values())),
                             payload.get("label")))
         return {"indicators": pd.DataFrame(rows, columns=INDICATOR_COLUMNS)}
 
-    # Universo: JSON-stat con todos los geo y toda la serie
     uni = uni or Universe.for_config(cfg)
     payload = _read_json(RAW / f"{source.id}.json")
     dims, sizes = payload["id"], payload["size"]
@@ -301,7 +268,6 @@ def transform_eurostat_demo_pjan(
         for d in dims
     }
     names = payload["dimension"]["geo"]["category"]["label"]
-    # Paso (stride) de cada dimensión en el índice plano de JSON-stat
     strides, acc = {}, 1
     for d, size in zip(reversed(dims), reversed(sizes)):
         strides[d] = acc
@@ -331,15 +297,15 @@ def transform_eurostat_demo_pjan(
 def transform_owid_life_expectancy(
     source: Source, cfg: Config, uni: Universe | None = None
 ) -> dict[str, pd.DataFrame]:
-    """OWID (CSV, ya trae ISO3). Inactivo en sources.yaml; se conserva de la P1."""
     df = pd.read_csv(RAW / f"{source.id}.csv")
     meta = source.meta or {}
+    # Columnas OWID: Entity, Code, Year, Life expectancy
     code_col = "Code" if "Code" in df.columns else "code"
     year_col = "Year" if "Year" in df.columns else "year"
     value_col = "Life expectancy" if "Life expectancy" in df.columns else df.columns[-1]
     wanted = uni.accepted if uni and uni.accepted else _focus_iso3(cfg)
     sub = df[df[code_col].isin(wanted)]
-    only_year = meta.get("year")  # P1 recortaba a un año; sin él, serie completa
+    only_year = meta.get("year")
     if only_year is not None:
         sub = sub[sub[year_col].astype(str) == str(only_year)]
     rows = [
@@ -360,7 +326,7 @@ def transform_owid_life_expectancy(
 def transform_generic_passthrough(
     source: Source, cfg: Config, uni: Universe | None = None
 ) -> dict[str, pd.DataFrame]:
-    """Plantilla: indexa los ficheros crudos de la fuente para adaptarla después."""
+    """Plantilla: lee raw y deja un DataFrame mínimo para que lo adapteis."""
     rows = [
         {
             "source_id": source.id,
@@ -381,7 +347,6 @@ TRANSFORMERS: dict[str, Transformer] = {
     "owid_life_expectancy": transform_owid_life_expectancy,
     "generic_passthrough": transform_generic_passthrough,
 }
-# Los que producen filas de indicators (y, por tanto, pueden dejar huérfanos)
 INDICATOR_TRANSFORMERS = {
     "worldbank_indicator",
     "eurostat_demo_pjan",
@@ -389,11 +354,8 @@ INDICATOR_TRANSFORMERS = {
 }
 
 
-# --- 4 · Tipar y validar ----------------------------------------------------
-
 def _type_indicators(df: pd.DataFrame) -> pd.DataFrame:
     df = df[INDICATOR_COLUMNS].copy()
-    # errors="raise": un año que no sea número es un error, no un NaN silencioso
     df["year"] = pd.to_numeric(df["year"], errors="raise").astype("int64")
     df["value"] = pd.to_numeric(df["value"], errors="raise").astype("float64")
     for col in ("iso3", "indicator_id", "indicator_label", "unit", "source_id"):
@@ -408,9 +370,7 @@ def _type_indicators(df: pd.DataFrame) -> pd.DataFrame:
     return df.sort_values(INDICATOR_KEY, ignore_index=True)
 
 
-# --- 5 · Huérfanos por fuente e indicador -----------------------------------
-
-def _orphans(countries: pd.DataFrame, indicators: pd.DataFrame, cfg: Config) -> pd.DataFrame:
+def _join_orphans(countries: pd.DataFrame, indicators: pd.DataFrame, cfg: Config) -> pd.DataFrame:
     with_value = indicators[indicators["value"].notna()]
     have = set(zip(with_value["iso3"], with_value["source_id"], with_value["indicator_id"]))
     any_row = set(zip(indicators["iso3"], indicators["source_id"], indicators["indicator_id"]))
@@ -431,17 +391,14 @@ def _orphans(countries: pd.DataFrame, indicators: pd.DataFrame, cfg: Config) -> 
                         "reason": "solo nulos" if key in any_row else "sin filas",
                     }
                 )
-    return pd.DataFrame(rows, columns=ORPHAN_COLUMNS)
+    return pd.DataFrame(rows, columns=JOIN_ORPHANS_COLUMNS)
 
-
-# --- Escritura de clean/ ------------------------------------------------------
 
 def _write_clean(tables: dict[str, pd.DataFrame]) -> None:
-    clean = CLEAN  # se lee aquí para respetar el CLEAN vigente (tests: sandbox)
+    clean = CLEAN
     tables["countries"].to_parquet(clean / "countries.parquet", index=False)
     tables["languages"].to_parquet(clean / "languages.parquet", index=False)
 
-    # Hive por indicator_id: se borra el árbol anterior para no mezclar runs
     indicators_dir = clean / "indicators"
     if indicators_dir.exists():
         shutil.rmtree(indicators_dir)
@@ -455,7 +412,6 @@ def _write_clean(tables: dict[str, pd.DataFrame]) -> None:
     tables["excluded_entities"].to_csv(clean / "excluded_entities.csv", index=False)
     tables["join_orphans"].to_csv(clean / "join_orphans.csv", index=False)
 
-    # CSV de la Práctica 1: copia legible del limpio (el contrato es el Parquet)
     for name in ("countries", "languages", "indicators"):
         tables[name].to_csv(clean / f"{name}.csv", index=False)
     for name, df in tables.items():
@@ -468,7 +424,6 @@ def run_transform(cfg: Config | None = None) -> dict[str, pd.DataFrame]:
     ensure_dirs()
     uni = Universe.for_config(cfg)
 
-    # El perfil define el universo: se procesa primero; luego catálogo e indicadores
     order = {"countries_profile": 0, "worldbank_catalog": 1}
     buckets: dict[str, list[pd.DataFrame]] = {}
     for source in sorted(cfg.sources, key=lambda s: order.get(s.transformer, 2)):
@@ -501,7 +456,7 @@ def run_transform(cfg: Config | None = None) -> dict[str, pd.DataFrame]:
         "languages": pd.concat(buckets["languages"], ignore_index=True),
         "indicators": indicators,
         "excluded_entities": uni.excluded_frame(),
-        "join_orphans": _orphans(countries, indicators, cfg),
+        "join_orphans": _join_orphans(countries, indicators, cfg),
     }
     for name, parts in buckets.items():
         if name.startswith("custom_"):

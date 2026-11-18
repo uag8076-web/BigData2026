@@ -1,24 +1,3 @@
-"""Job Spark 01: cobertura por (indicator_id, década).
-
-Lee el Parquet Hive de data/clean/indicators/ y cuenta, por indicador y
-década, las filas con valor no nulo. La misma cuenta se hace tres veces:
-
-  1. RDD al estilo MapReduce: map → ((indicator_id, década), 1) → reduceByKey
-  2. DataFrame: groupBy + agg (filas, países distintos, primer y último año)
-  3. Spark SQL sobre una vista temporal
-
-y se contrasta con la misma agregación en el SQLite de data/serving/.
-Si alguna no coincide, el proceso sale con código 1.
-
-Salida: data/serving/spark/cobertura_decada/ (Parquet, versión DataFrame).
-Evidencia: plan físico, número de particiones y event log en logs/spark-events/.
-
-Uso (desde la raíz del repo, tras python -m src.pipeline):
-
-    python spark/job_01.py
-    SPARK_MASTER=local[1] python spark/job_01.py   # comparar paralelismo
-"""
-
 from __future__ import annotations
 
 import os
@@ -35,7 +14,6 @@ SQLITE = ROOT / "data" / "serving" / "observatorio.sqlite"
 OUTPUT = ROOT / "data" / "serving" / "spark" / "cobertura_decada"
 EVENT_LOGS = ROOT / "logs" / "spark-events"
 
-# Los workers de Python tienen que usar el mismo intérprete (el del .venv)
 os.environ.setdefault("PYSPARK_PYTHON", sys.executable)
 os.environ.setdefault("PYSPARK_DRIVER_PYTHON", sys.executable)
 
@@ -45,7 +23,6 @@ def build_spark() -> SparkSession:
     return (
         SparkSession.builder
         .appName("job01")
-        # local[*] por defecto; SPARK_MASTER=local[1] o local[4] para comparar
         .master(os.environ.get("SPARK_MASTER", "local[*]"))
         .config("spark.eventLog.enabled", "true")
         .config("spark.eventLog.dir", EVENT_LOGS.as_uri())
@@ -55,13 +32,12 @@ def build_spark() -> SparkSession:
 
 
 def cobertura_rdd(df) -> dict[tuple[str, int], int]:
-    """MapReduce: cada fila emite ((indicador, década), 1); se suman por clave."""
     pares = (
         df.select("indicator_id", "year", "value").rdd
-        .filter(lambda r: r["value"] is not None)  # un nulo no es una observación
-        .map(lambda r: ((r["indicator_id"], (r["year"] // 10) * 10), 1))  # Map
+        .filter(lambda r: r["value"] is not None)
+        .map(lambda r: ((r["indicator_id"], (r["year"] // 10) * 10), 1))
     )
-    return dict(pares.reduceByKey(lambda a, b: a + b).collect())  # Shuffle + Reduce
+    return dict(pares.reduceByKey(lambda a, b: a + b).collect())
 
 
 def cobertura_dataframe(df):
@@ -98,7 +74,6 @@ def cobertura_sql(spark: SparkSession, df):
 
 
 def cobertura_sqlite() -> dict[tuple[str, int], tuple[int, int, int, int]]:
-    """La misma agregación sobre data/serving/observatorio.sqlite."""
     if not SQLITE.is_file():
         raise SystemExit(f"Falta {SQLITE}: ejecutad antes python -m src.pipeline")
     with sqlite3.connect(SQLITE) as conn:
@@ -124,7 +99,6 @@ def _como_dict(sdf) -> dict[tuple[str, int], tuple[int, int, int, int]]:
 
 
 def _diferencias(nombre: str, a: dict, b: dict) -> list[str]:
-    """Claves o valores en los que dos versiones difieren."""
     return [
         f"{nombre}: {clave} → {a.get(clave)} != {b.get(clave)}"
         for clave in sorted(set(a) | set(b))
@@ -142,7 +116,7 @@ def main() -> int:
     print(f"[job01] Spark {spark.version} · master={spark.sparkContext.master}")
     print(f"[job01] event log → {EVENT_LOGS} (app id {spark.sparkContext.applicationId})")
     try:
-        df = spark.read.parquet(str(INDICATORS))  # descubre la partición indicator_id=
+        df = spark.read.parquet(str(INDICATORS))
         print(f"[job01] particiones al leer: {df.rdd.getNumPartitions()}")
         df.printSchema()
 

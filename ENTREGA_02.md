@@ -144,7 +144,6 @@ coste fijo del footer y el esquema.
 
 ## 6. Pendientes
 
-- `CONTRIBUTORS.md` con los nombres y correos `@…ucjc.edu` del equipo.
 - Spark solo corre en Linux (WSL): en Windows nativo falta `winutils.exe`
   (`BUGS.md` n.º 6).
 - Las fichas usan la región del perfil (`Europe`, `Asia`…); la región del
