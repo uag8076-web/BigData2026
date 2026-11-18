@@ -1,4 +1,16 @@
 """Extract: descarga intacta → data/raw/ + manifiesto acumulativo.
+
+No transforma. Añadir una URL nueva = entrada en sources.yaml.
+
+Práctica 2 (escala universo):
+  - paginación completa (World Bank) y cuadre con el `total` de la API
+  - solo se guarda como dato una respuesta HTTP 200 válida
+  - reintentos con espera creciente (1s, 2s, 4s...) ante 429 / 5xx / timeout;
+    un 404 (o cualquier otro 4xx) es definitivo y no se reintenta
+  - idempotente: si raw/ ya tiene la respuesta buena, no se re-descarga
+    (salvo re-descarga forzada explícita: --force)
+  - manifiesto acumulativo: cada ejecución añade filas con su run_id
+  - cortesía: como máximo 5 peticiones por segundo y User-Agent del equipo
 """
 
 from __future__ import annotations
@@ -15,10 +27,17 @@ from typing import Any, Callable
 
 import requests
 
-from .config import Config, HttpConfig, Source, load_config
+from .config import Config, Source, load_config
 from .paths import MANIFEST, RAW, ensure_dirs
 
-RETRY_STATUS = {429, 500, 502, 503, 504}
+USER_AGENT = "UCJC-DSBD-BigData2026/2.0 (observatorio pais; repo uag8076-web/BigData2026)"
+TIMEOUT = 60
+MAX_REQUESTS_PER_SECOND = 5
+MAX_RETRIES = 5  # esperas 1s, 2s, 4s, 8s, 16s
+
+RETRY_STATUS = {429, 500, 502, 503, 504}  # transitorios: se reintentan
+NO_RETRY_STATUS = {400, 401, 403, 404}  # definitivos: 404 no existe, no se insiste
+
 MANIFEST_FIELDS = [
     "run_id",
     "timestamp_utc",
@@ -36,53 +55,73 @@ Logger = Callable[..., None]
 
 
 class ExtractError(RuntimeError):
-    """Fallo de extracción: no se guarda nada como dato y el pipeline para."""
+    """La paginación no cuadra: el extract falla en vez de «aproximar»."""
 
 
-class HttpClient:
-    """GET con cortesía (límite de peticiones/s) y reintentos con backoff."""
+# --- HTTP: cortesía, descarga y reintentos ----------------------------------
 
-    def __init__(self, http: HttpConfig):
-        self.session = requests.Session()
-        self.session.headers["User-Agent"] = http.user_agent
-        self.min_interval = 1.0 / http.max_requests_per_second
-        self.max_retries = http.max_retries
-        self.timeout = http.timeout_seconds
-        self._last_request = 0.0
+_last_request = 0.0
 
-    def _throttle(self) -> None:
-        wait = self._last_request + self.min_interval - time.monotonic()
-        if wait > 0:
+
+def _throttle() -> None:
+    """Rate limit: nunca más de MAX_REQUESTS_PER_SECOND contra la API."""
+    global _last_request
+    wait = _last_request + 1.0 / MAX_REQUESTS_PER_SECOND - time.monotonic()
+    if wait > 0:
+        time.sleep(wait)
+    _last_request = time.monotonic()
+
+
+def _get(url: str) -> tuple[int, bytes]:
+    _throttle()
+    resp = requests.get(url, timeout=TIMEOUT, headers={"User-Agent": USER_AGENT})
+    return resp.status_code, resp.content
+
+
+def _download(
+    url: str, dest: Path, validate: Callable[[bytes], Any] | None = None
+) -> tuple[int, int]:
+    """Un intento de descarga. Solo un HTTP 200 válido se escribe en raw/.
+
+    Devuelve (http_status, bytes escritos). Con otro código no se escribe nada.
+    `validate` lanza ValueError si un 200 no es un dato (p. ej. error en el JSON).
+    """
+    status, content = _get(url)
+    if status != 200:
+        return status, 0
+    if validate is not None:
+        validate(content)
+    _atomic_write(dest, content)
+    return status, len(content)
+
+
+def _download_with_retries(
+    url: str, dest: Path, validate: Callable[[bytes], Any] | None = None
+) -> tuple[int, int, int, str]:
+    """Devuelve (http_status, bytes, intentos, nota). No lanza por errores de red."""
+    status, note = 0, ""
+    for attempt in range(1, MAX_RETRIES + 2):
+        try:
+            status, nbytes = _download(url, dest, validate)
+        except (requests.Timeout, requests.ConnectionError) as exc:
+            status, note = 0, f"{type(exc).__name__}: {exc}"  # transitorio
+        except requests.RequestException as exc:
+            return 0, 0, attempt, f"{type(exc).__name__}: {exc}"
+        else:
+            if status == 200:
+                return status, nbytes, attempt, ""
+            if status == 404 or status in NO_RETRY_STATUS or status not in RETRY_STATUS:
+                return status, 0, attempt, f"HTTP {status} (definitivo, sin reintento)"
+            note = f"HTTP {status}"
+
+        if attempt <= MAX_RETRIES:
+            wait = 2 ** (attempt - 1)  # backoff exponencial
+            print(f"[extract]   {note}; reintento {attempt}/{MAX_RETRIES} en {wait}s")
             time.sleep(wait)
-        self._last_request = time.monotonic()
+    return status, 0, MAX_RETRIES + 1, f"{note} (reintentos agotados)"
 
-    def get(self, url: str) -> tuple[int, bytes | None, int, str]:
-        """Devuelve (http_status, contenido, intentos, nota).
 
-        429 / 5xx / timeout / error de conexión → reintento con espera
-        creciente. Cualquier otro código se devuelve tal cual (sin reintentar).
-        """
-        status, note = 0, ""
-        for attempt in range(1, self.max_retries + 2):
-            self._throttle()
-            try:
-                resp = self.session.get(url, timeout=self.timeout)
-            except (requests.Timeout, requests.ConnectionError) as exc:
-                status, note = 0, f"{type(exc).__name__}: {exc}"
-            else:
-                if resp.status_code not in RETRY_STATUS:
-                    return resp.status_code, resp.content, attempt, ""
-                status, note = resp.status_code, f"HTTP {resp.status_code}"
-
-            if attempt <= self.max_retries:
-                wait = 2 ** (attempt - 1)
-                print(
-                    f"[extract]   {note}; reintento {attempt}/{self.max_retries} "
-                    f"en {wait}s"
-                )
-                time.sleep(wait)
-        return status, None, self.max_retries + 1, f"{note} (reintentos agotados)"
-
+# --- Validación y escritura ---------------------------------------------------
 
 def _parse_valid(content: bytes, source: Source) -> Any:
     """Parsea y valida una respuesta. ValueError si no es un dato válido.
@@ -119,12 +158,14 @@ def _parse_valid(content: bytes, source: Source) -> Any:
 
 def _atomic_write(dest: Path, content: bytes) -> None:
     """Escribe en .part y renombra: un fichero a medias nunca parece bueno."""
+    dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_name(dest.name + ".part")
     tmp.write_bytes(content)
     os.replace(tmp, dest)
 
 
 def _load_cached(dest: Path, source: Source) -> Any | None:
+    """Idempotencia: si raw/ ya tiene el fichero y es válido, no se re-descarga."""
     if not dest.exists():
         return None
     try:
@@ -134,39 +175,35 @@ def _load_cached(dest: Path, source: Source) -> Any | None:
         return None
 
 
-def _fetch(
-    client: HttpClient,
-    source: Source,
-    url: str,
-    dest: Path,
-    force: bool,
-    log: Logger,
-) -> Any:
-    """Una URL → un fichero de raw/. Reutiliza si ya está bien (idempotencia)."""
+def _fetch(source: Source, url: str, dest: Path, force: bool, log: Logger) -> Any | None:
+    """Una URL → un fichero de raw/. Devuelve el payload, o None si falló."""
     if not force:
         cached = _load_cached(dest, source)
         if cached is not None:
             log(source, url, dest, action="reused", nbytes=dest.stat().st_size)
             return cached
 
-    status, content, attempts, note = client.get(url)
-    if status != 200 or content is None:
+    try:
+        status, nbytes, attempts, note = _download_with_retries(
+            url, dest, validate=lambda content: _parse_valid(content, source)
+        )
+    except ValueError as exc:  # HTTP 200 pero no es un dato
+        log(source, url, dest, action="rejected", status=200, note=str(exc))
+        print(f"[extract]   RECHAZADO {url}: {exc}")
+        return None
+
+    if status != 200:
         log(source, url, dest, action="failed", status=status,
             attempts=attempts, note=note)
-        raise ExtractError(f"{source.id}: {url} → HTTP {status} {note}".strip())
+        print(f"[extract]   FALLO {url}: {note or f'HTTP {status}'}")
+        return None
 
-    try:
-        payload = _parse_valid(content, source)
-    except ValueError as exc:
-        log(source, url, dest, action="rejected", status=status,
-            attempts=attempts, nbytes=len(content), note=str(exc))
-        raise ExtractError(f"{source.id}: {url} → {exc}") from exc
-
-    _atomic_write(dest, content)
     log(source, url, dest, action="downloaded", status=status,
-        attempts=attempts, nbytes=len(content))
-    return payload
+        attempts=attempts, nbytes=nbytes)
+    return _parse_valid(dest.read_bytes(), source)
 
+
+# --- Fuentes ------------------------------------------------------------------
 
 def _page_url(source: Source, page: int) -> str:
     base = source.resolve_url()
@@ -174,17 +211,16 @@ def _page_url(source: Source, page: int) -> str:
     return f"{base}{sep}per_page={source.per_page}&page={page}"
 
 
-def _extract_worldbank(
-    client: HttpClient, source: Source, force: bool, log: Logger
-) -> None:
-    """Recorre todas las páginas y comprueba que lo guardado = total."""
+def _extract_worldbank(source: Source, force: bool, log: Logger) -> None:
+    """Paginación: recorre todas las páginas y comprueba que lo guardado = total."""
     folder = RAW / source.id
-    folder.mkdir(parents=True, exist_ok=True)
 
     def dest(page: int) -> Path:
         return folder / f"page_{page:04d}.json"
 
-    first = _fetch(client, source, _page_url(source, 1), dest(1), force, log)
+    first = _fetch(source, _page_url(source, 1), dest(1), force, log)
+    if first is None:
+        raise ExtractError(f"{source.id}: no se pudo bajar la página 1")
     meta = first[0]
     pages, total = int(meta["pages"]), int(meta["total"])
     if int(meta["per_page"]) != source.per_page:
@@ -195,13 +231,13 @@ def _extract_worldbank(
 
     records = len(first[1] or [])
     for page in range(2, pages + 1):
-        payload = _fetch(client, source, _page_url(source, page), dest(page),
-                         force, log)
+        payload = _fetch(source, _page_url(source, page), dest(page), force, log)
+        if payload is None:
+            continue  # el cuadre de abajo lo convierte en error
         if int(payload[0]["total"]) != total:
             raise ExtractError(
-                f"{source.id}: el total cambió entre páginas "
-                f"({total} → {payload[0]['total']}); la API se actualizó, "
-                f"re-descargad con --force"
+                f"{source.id}: el total cambió entre páginas ({total} → "
+                f"{payload[0]['total']}); la API se actualizó, re-descargad con --force"
             )
         records += len(payload[1] or [])
 
@@ -213,28 +249,26 @@ def _extract_worldbank(
 
     if records != total:
         raise ExtractError(
-            f"{source.id}: guardados {records} registros pero la API declara "
-            f"total={total}"
+            f"{source.id}: guardados {records} registros pero la API declara total={total}"
         )
-    print(f"[extract]   {source.id}: {pages} páginas, {records} registros "
-          f"= total {total} OK")
+    print(f"[extract]   {source.id}: {pages} páginas, {records} registros = total {total} OK")
 
 
-def _extract_simple(
-    client: HttpClient, source: Source, cfg: Config, force: bool, log: Logger
-) -> None:
-    if source.url_template:  # modo P1: una petición por país foco
-        for country in cfg.focus_countries:
-            url = source.resolve_url(iso2=country.iso2, iso3=country.iso3)
-            dest = RAW / f"{source.id}_{country.iso2}.{source.format}"
-            _fetch(client, source, url, dest, force, log)
+def _extract_simple(source: Source, cfg: Config, force: bool, log: Logger) -> None:
+    if source.url_template:  # modo Práctica 1: una URL por país de la plantilla
+        for iso2, iso3 in cfg.template_countries():
+            url = source.resolve_url(iso2=iso2, iso3=iso3)
+            dest = RAW / f"{source.id}_{iso2}.{source.format}"
+            _fetch(source, url, dest, force, log)
     else:
         dest = RAW / f"{source.id}.{source.format}"
-        _fetch(client, source, source.resolve_url(), dest, force, log)
+        _fetch(source, source.resolve_url(), dest, force, log)
 
+
+# --- Manifiesto ---------------------------------------------------------------
 
 class Manifest:
-    """manifest.csv acumulativo: se añaden filas, nunca se borra la historia."""
+    """manifest.csv acumulativo: se añaden filas (append), nunca se borra la historia."""
 
     def __init__(self, path: Path, run_id: str):
         self.path = path
@@ -256,6 +290,7 @@ class Manifest:
             self._write_header()
 
     def _write_header(self) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
         with self.path.open("w", encoding="utf-8", newline="") as f:
             csv.DictWriter(f, fieldnames=MANIFEST_FIELDS).writeheader()
 
@@ -285,28 +320,28 @@ def run_extract(cfg: Config | None = None, force: bool = False) -> Path:
     ensure_dirs()
     run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + uuid.uuid4().hex[:6]
     manifest = Manifest(MANIFEST, run_id)
-    client = HttpClient(cfg.http)
     print(f"[extract] run_id={run_id}" + (" (re-descarga forzada)" if force else ""))
 
-    failures: list[str] = []
+    errors: list[str] = []
     for source in cfg.sources:
         print(f"[extract] {source.id} — {source.name}")
         try:
             if source.paginate == "worldbank":
-                _extract_worldbank(client, source, force, manifest.log)
+                _extract_worldbank(source, force, manifest.log)
             else:
-                _extract_simple(client, source, cfg, force, manifest.log)
+                _extract_simple(source, cfg, force, manifest.log)
         except ExtractError as exc:
             print(f"[extract]   ERROR {exc}")
-            failures.append(str(exc))
+            errors.append(str(exc))
 
     summary = ", ".join(f"{k}={v}" for k, v in sorted(manifest.counts.items()))
     print(f"[extract] resumen run {run_id}: {summary}")
     print(f"[extract] manifiesto → {MANIFEST}")
-    if failures:
+    if manifest.counts.get("failed") or manifest.counts.get("rejected"):
+        print("[extract] AVISO: hubo descargas fallidas o rechazadas (ver manifiesto)")
+    if errors:
         raise ExtractError(
-            f"{len(failures)} fuente(s) fallaron; nada inválido se guardó en raw/:\n  "
-            + "\n  ".join(failures)
+            f"{len(errors)} fuente(s) no cuadran con la API:\n  " + "\n  ".join(errors)
         )
     return MANIFEST
 

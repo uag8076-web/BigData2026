@@ -1,4 +1,9 @@
-"""Load: data/clean/ → data/serving/observatorio.sqlite (+ opcional Parquet)."""
+"""Load: data/clean/ → data/serving/observatorio.sqlite (+ opcional Parquet).
+
+Lee la zona limpia en Parquet (countries.parquet, languages.parquet y el
+dataset Hive indicators/indicator_id=<id>/). Si una tabla solo existe en CSV
+(Práctica 1), usa el CSV. No recalcula el criterio de país: copia el limpio.
+"""
 
 from __future__ import annotations
 
@@ -10,7 +15,26 @@ import pandas as pd
 from .paths import CLEAN, SERVING, ensure_dirs
 
 DB_PATH = SERVING / "observatorio.sqlite"
-TABLES = ("countries", "languages", "indicators", "join_orphans")
+TABLES = ("countries", "languages", "indicators", "join_orphans", "excluded_entities")
+
+
+def _read_clean(name: str) -> pd.DataFrame | None:
+    """Tabla limpia: Parquet si existe; si no, CSV; si no, None."""
+    parquet_file = CLEAN / f"{name}.parquet"
+    parquet_dir = CLEAN / name  # dataset Hive (indicators/indicator_id=…/)
+    if parquet_file.is_file():
+        return pd.read_parquet(parquet_file)
+    if parquet_dir.is_dir() and any(parquet_dir.rglob("*.parquet")):
+        df = pd.read_parquet(parquet_dir)
+        # La columna de partición vuelve como categoría: a texto para SQLite
+        for col in df.columns:
+            if isinstance(df[col].dtype, pd.CategoricalDtype):
+                df[col] = df[col].astype(str)
+        return df
+    csv_path = CLEAN / f"{name}.csv"
+    if csv_path.is_file():
+        return pd.read_csv(csv_path)
+    return None
 
 
 def run_load(write_parquet: bool = False) -> Path:
@@ -21,11 +45,10 @@ def run_load(write_parquet: bool = False) -> Path:
     conn = sqlite3.connect(DB_PATH)
     try:
         for name in TABLES:
-            csv_path = CLEAN / f"{name}.csv"
-            if not csv_path.exists():
-                print(f"[load] omitido (no hay CSV): {name}")
+            df = _read_clean(name)
+            if df is None:
+                print(f"[load] omitido (no está en clean/): {name}")
                 continue
-            df = pd.read_csv(csv_path)
             df.to_sql(name, conn, index=False, if_exists="replace")
             print(f"[load] {name}: {len(df)} filas → sqlite")
             if write_parquet:
@@ -34,11 +57,13 @@ def run_load(write_parquet: bool = False) -> Path:
                     df.to_parquet(pq, index=False)
                     print(f"[load] {name} → {pq}")
                 except ImportError:
-                    print(
-                        "[load] Parquet omitido: instalad pyarrow "
-                        "(pip install pyarrow)"
-                    )
+                    print("[load] Parquet omitido: instalad pyarrow (pip install pyarrow)")
                     write_parquet = False
+        if "indicators" in {r[0] for r in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'")}:
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS ix_ind ON indicators (iso3, indicator_id, year)"
+            )
     finally:
         conn.close()
 

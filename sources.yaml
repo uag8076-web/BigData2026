@@ -5,8 +5,8 @@
 #                           (se recorren todas las páginas y se cuadra con `total`)
 # url_template (P1)       → data/raw/{id}_{iso2}.{format}  (ya no se usa)
 
-# Países que se citan en el informe de la P1. Ya NO filtran el universo:
-# las fichas se generan para todos los países aceptados por el criterio.
+# Países que se citan en el informe de la P1. Con country_criteria.universe
+# ya NO filtran: las fichas salen para todos los países aceptados.
 focus_countries:
   - { iso2: ES, iso3: ESP }
   - { iso2: FR, iso3: FRA }
@@ -19,6 +19,7 @@ focus_countries:
 #              + los iso3 de include_iso3
 #   todo lo demás → data/clean/excluded_entities.csv con motivo
 country_criteria:
+  universe: true            # perfil completo, no solo focus_countries
   require_independent: true
   # Kosovo: independent = null en mledoze, pero el World Bank lo trata como país
   include_iso3: [XKX]
@@ -33,12 +34,7 @@ code_equivalences:
     UK: GBR      # Eurostat usa UK para Reino Unido (ISO2 = GB)
     XK: XKX      # Kosovo
 
-# Extracción cortés
-http:
-  user_agent: "UCJC-DSBD-observatorio/2.0 (Practica 2; equipo: CAMBIAD_ESTO)"
-  max_requests_per_second: 5
-  max_retries: 5          # esperas 1s, 2s, 4s, 8s, 16s
-  timeout_seconds: 60
+# Extracción cortés: USER_AGENT, ≤ 5 peticiones/s y reintentos viven en src/extract.py
 
 sources:
   - id: countries_profile
