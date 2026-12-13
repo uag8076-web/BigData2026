@@ -22,6 +22,17 @@ import pytest
 import yaml
 
 
+def pytest_addoption(parser):
+    # También aquí: si el clon copia tests/ y no el conftest.py de la raíz,
+    # pytest tiene que conocer --repo antes de recoger los tests.
+    parser.addoption(
+        "--repo",
+        action="store",
+        default=None,
+        help="Raíz del ETL a comprobar (sources.yaml + src/).",
+    )
+
+
 def pytest_configure(config):
     config.addinivalue_line(
         "markers",
@@ -30,6 +41,14 @@ def pytest_configure(config):
     config.addinivalue_line(
         "markers",
         "hito2: comprobaciones del Hito 2 (11/11) de la Entrega 2",
+    )
+    config.addinivalue_line(
+        "markers",
+        "s19: sesión 19 (18/11): query temp-stream y ACTA_S19.md",
+    )
+    config.addinivalue_line(
+        "markers",
+        "s20: sesión 20 (23/11): DECISION_S20.md criterio batch vs streaming",
     )
     config.addinivalue_line(
         "markers",
@@ -43,18 +62,18 @@ def _es_raiz_etl(path: Path) -> bool:
 
 def _resolver_raiz(raw: Path) -> Path:
     raw = raw.resolve()
+    if not raw.is_dir():
+        pytest.fail(f"--repo no es un directorio: {raw}")
     if _es_raiz_etl(raw):
         return raw
-    if raw.is_dir():
-        anidados = sorted(
-            p for p in raw.iterdir() if p.is_dir() and _es_raiz_etl(p)
-        )
-        if len(anidados) == 1:
-            return anidados[0]
-    pytest.fail(
-        f"No hay un ETL en {raw} (hace falta sources.yaml y src/). "
-        "Si el código está en un subdirectorio, dejad solo uno o pasad esa ruta."
+    anidados = sorted(
+        p for p in raw.iterdir() if p.is_dir() and _es_raiz_etl(p)
     )
+    if len(anidados) == 1:
+        return anidados[0]
+    # Encargos de sesión (ACTA_S19, DECISION_S20, …) pueden vivir en un clon
+    # sin layout ETL; los tests de hito seguirán fallando si falta sources.yaml.
+    return raw
 
 
 def _raiz_por_defecto() -> Path:
@@ -71,7 +90,12 @@ def _raiz_por_defecto() -> Path:
 @pytest.fixture(scope="session")
 def repo_root(request) -> Path:
     """Raíz del proyecto ETL que se está comprobando."""
-    explicito = request.config.getoption("--repo") or os.environ.get("DSBD_REPO")
+    try:
+        explicito = request.config.getoption("--repo")
+    except ValueError:
+        # tests/ copiado sin el conftest.py de la raíz: la opción no existe.
+        explicito = None
+    explicito = explicito or os.environ.get("DSBD_REPO")
     if explicito:
         return _resolver_raiz(Path(explicito))
     return _raiz_por_defecto()
@@ -119,6 +143,9 @@ def src_texts(repo_root: Path) -> dict[str, str]:
     src = repo_root / "src"
     if not src.is_dir():
         pytest.fail("Falta el paquete src/.")
-    for path in sorted(src.glob("*.py")):
-        textos[path.name] = path.read_text(encoding="utf-8")
+    for path in sorted(src.rglob("*.py")):
+        textos[path.relative_to(src).as_posix()] = path.read_text(encoding="utf-8")
+    for nombre in ("config.py", "paths.py"):
+        if nombre not in textos and f"core/{nombre}" in textos:
+            textos[nombre] = textos[f"core/{nombre}"]
     return textos
